@@ -1,6 +1,6 @@
 // ============================================================
-// CordC / FlClash 覆写脚本（电脑 + 手机通用）
-//   适用：CordC（桌面 / 手机）、FlClash（桌面 / 手机），以及任何支持 JS 覆写的 mihomo 客户端
+// CordC / FlClash / Clash Verge 覆写脚本（电脑 + 手机通用）
+//   适用：CordC（桌面 / 手机）、FlClash（桌面 / 手机）、Clash Verge，以及任何支持 JS 覆写的 mihomo 客户端
 //   不依赖任何特定组名 / 节点名，手机端组名不同也不会报 group not found
 //   1. 新增 4 个策略组：💰 省钱节点 / ✨ Gemini / 🤖 OpenAI / 🧠 Claude
 //      —— 插在「节点选择」组后面（省钱节点在 Gemini 前面）；找不到该组则排在最前
@@ -24,30 +24,17 @@
 // ============================================================
 // 【本地定制区】以后要加内网直连，只改这里
 // ============================================================
-// 纯 JS 运行时解码（不依赖 atob/Buffer，兼容桌面端与手机端内核）
+// 纯 JS 运行时解码（不依赖 atob/Buffer/substr，兼容 Clash Verge、桌面端与手机端内核）
 function _d(h) {
   let s = "";
   for (let i = 0; i < h.length; i += 2) {
-    s += String.fromCharCode(parseInt(h.substr(i, 2), 16) ^ 0x5a);
+    s += String.fromCharCode(parseInt(h.slice(i, i + 2), 16) ^ 0x5a);
   }
   return s;
 }
 
 const LOCAL_DIRECT = {
   // ★ 内网域名 -> 真实 IP 的静态映射（跨平台最可靠的一项）
-  //
-  // 【为什么需要】内网域名在公网 DNS 上是 NXDOMAIN。代理内核直连时要用
-  //   上游 DNS 把域名换成真实 IP，公网 DoH 换不出来，于是连接失败：
-  //   走 TUN 表现为 ERR_EMPTY_RESPONSE，走 HTTP 代理表现为 502。
-  //   注意：内核返回 198.18.x.x 这种假 IP 本身不致命，致命的是后面换不出真 IP。
-  //
-  // 【优先级】hosts 在内核里是最高的，凌驾于 fake-ip 与所有 nameserver，
-  //   所以写进来就一定生效，也不会被客户端的 DNS 设置覆盖。
-  //
-  // 【换机器怎么办】IP 可能随网段变化，在本机重新解析一次即可。
-  //
-  // 【加新域名】在下面对象里加一行映射即可；
-  //   数组/对象型字段不会被客户端重载清掉；这也是本脚本比 DNS 设置可靠的原因。
   hosts: (function () {
     const m = {};
     m[_d("232820742a352d3f28393233343b743934")] = _d("6b6a74696a746b74636b");
@@ -67,7 +54,6 @@ const LOCAL_DIRECT = {
   ],
 
   // 微软 / Office 域名：直连 + 排除 fake-ip（防止 TUN 模式下 Word/Excel 启动卡死）
-  // 单独列出，不走内网 intranetDns，仍使用默认公网 DNS 解析
   microsoftDomains: [
     "microsoft.com",
     "microsoftonline.com",
@@ -95,16 +81,8 @@ const LOCAL_DIRECT = {
     "IP-CIDR6,fe80::/10,DIRECT,no-resolve"
   ],
 
-  // 把内网域名排除出 fake-ip，避免被解析成 198.18.x.x
-  // 实测：内网域名真身是 10.x 内网地址，但被 fake-ip 答成 198.18.x.x
-  // 假地址既不是私网也匹配不到任何规则，且 DIRECT 还得再解析一次 → 表现为"被拦截"
   excludeFromFakeIp: true,
-
-  // 内网 DNS：这些域名交给内网 DNS 解析，否则公网 DoH 解不出 10.x 记录
   intranetDns: [_d("6b6d6874686b74697469"), _d("6b6d6874686b7469746e")],
-
-  // 域名嗅探：浏览器开了 DoH 时，内核只见 IP 不见域名，DOMAIN-* 规则必然失配
-  // 开启后从 TLS SNI / HTTP Host 还原域名。若客户端版本较老不支持，此段会被忽略
   enableSniffer: true
 };
 
@@ -289,7 +267,6 @@ function isLowMultiplier(name) {
 }
 
 // 入口包一层容错：手机端内核版本可能更旧，不支持的字段会抛异常。
-// 不包这一层的话，一个字段报错会让整个脚本失效（一个组都建不出来）。
 function main(config) {
   try {
     return applyCordc(config);
@@ -303,28 +280,21 @@ function main(config) {
 
 function applyCordc(config) {
   // ---------- 0. 内网直连规则：永远插到整张规则表最前面 ----------
-  // 关键：这些规则必须排在订阅自带的 MATCH / GEOIP 之前，否则永不命中
   const localRules = [];
   buildLocalRules().forEach(function (r) {
     if (localRules.indexOf(r) < 0) localRules.push(r);
   });
-  // 先把订阅里已有的同款本地规则剔掉，再统一前插 —— 保证重复运行也只有一份
   const localSet = {};
   localRules.forEach(function (r) { localSet[r] = true; });
   const existing = (Array.isArray(config.rules) ? config.rules : []).filter(function (r) {
     return !localSet[r];
   });
 
-  // ---------- 0.45 DNS 段兜底（关键修复 2026-11-16）----------
-  // CordC 执行本脚本时，config.dns 可能尚不存在（订阅无 dns 段，patchClashConfig 稍后才合并）。
-  // 缺兜底会导致下面两段 DNS 注入被 if (config.dns) 静默跳过：
-  // 规则全生效、但 fake-ip-filter / nameserver-policy 一条都没进运行配置，
-  // 内网域名仍被答成 198.18.x.x，DIRECT 建连时用公网 DoH 解不出 10.x -> HTTP 502。
+  // ---------- 0.45 DNS 段兜底 ----------
   if (!config.dns || typeof config.dns !== "object") {
     config.dns = {};
   }
 
-  // fake-ip 排除：防止内网域名及微软/Office 域名被劫持成 198.18.x.x
   if (LOCAL_DIRECT.excludeFromFakeIp) {
     const filter = Array.isArray(config.dns["fake-ip-filter"]) ? config.dns["fake-ip-filter"] : [];
     LOCAL_DIRECT.domains.concat(LOCAL_DIRECT.microsoftDomains || []).forEach(function (d) {
@@ -334,8 +304,6 @@ function applyCordc(config) {
     config.dns["fake-ip-filter"] = filter;
   }
 
-  // 内网 DNS 策略：内网域名走内网 DNS 解析
-  // 不做这一步，即使规则是 DIRECT，内核也会用公网 DoH 去解，结果解不出 10.x 内网记录
   if (config.dns && LOCAL_DIRECT.intranetDns && LOCAL_DIRECT.intranetDns.length) {
     const policy = config.dns["nameserver-policy"] || {};
     LOCAL_DIRECT.domains.forEach(function (d) {
@@ -346,8 +314,6 @@ function applyCordc(config) {
   }
 
   // ---------- 0.4 内网域名静态映射（hosts）----------
-  // 这是跨平台最稳定的一层：hosts 是内核查表，优先级高于 fake-IP 和所有 nameserver。
-  // 前面 0.2 / 0.3 两段依赖客户端是否采纳 dns 段，实测部分版本不采纳，故必须有这一层兜底。
   if (LOCAL_DIRECT.hosts) {
     const h = (config.hosts && typeof config.hosts === "object") ? config.hosts : {};
     Object.keys(LOCAL_DIRECT.hosts).forEach(function (k) {
@@ -356,10 +322,7 @@ function applyCordc(config) {
     config.hosts = h;
   }
 
-  // ---------- 0.5 域名嗅探（可选但强烈建议）----------
-  // 浏览器开了「安全 DNS / DoH」时，域名在浏览器内就解析完了，
-  // 内核只看到 IP、拿不到 host，所有 DOMAIN-* 规则都会失配 —— 表现就是"规则写了没生效"。
-  // 开启后从 TLS SNI / HTTP Host 还原域名，DOMAIN-KEYWORD 才能命中。
+  // ---------- 0.5 域名嗅探 ----------
   if (LOCAL_DIRECT.enableSniffer) {
     const sn = config.sniffer || {};
     sn.enable = true;
@@ -382,7 +345,6 @@ function applyCordc(config) {
   allNames.forEach(function (n) { nodeNameSet[n] = true; });
 
   // AI 组专用：仅排除香港/港字相关节点，保留其余全部节点；不引用外部策略组
-  // 香港 = HK (2 chars), 港 = "Gang" (single char, matches Hu-Gang/Shen-Gang/Gang-BGP etc.)
   const HK_EXCLUDE = /\u9999\u6e2f|\u6e2f|HK|Hong\s*Kong|HGC|PCCW|WTT/i;
   const names = allNames.filter(function (n) { return !HK_EXCLUDE.test(n); });
 
@@ -427,11 +389,9 @@ function applyCordc(config) {
         if (members.indexOf(n) < 0) members.push(n);
       });
     });
-    // 其余所有非香港节点全部保留并补在后面
     names.forEach(function (n) {
       if (members.indexOf(n) < 0) members.push(n);
     });
-    // 一个节点都没有 → 不建组，绝不产生无效引用
     if (members.length === 0) return null;
     if (members.indexOf("DIRECT") < 0) members.push("DIRECT");
     return { name: groupName, type: "select", proxies: members };
@@ -439,7 +399,6 @@ function applyCordc(config) {
 
   const AI_NAMES = ["\u2728 Gemini", "\ud83e\udd16 OpenAI", "\ud83e\udde0 Claude"];
   const MANAGED_NAMES = [SAVE_GROUP_NAME].concat(AI_NAMES);
-  // 先移除上次生成的同名组，保证每次重载成员都是最新的节点列表
   let groups = (config["proxy-groups"] || []).filter(function (g) {
     return MANAGED_NAMES.indexOf(g.name) < 0;
   });
@@ -480,7 +439,6 @@ function applyCordc(config) {
     if (g) fresh.push(g);
   });
 
-  // 防呆设计：若没有可用节点导致未创建策略组，直接返回原配置（但仍保留内网直连规则）
   if (fresh.length === 0) {
     config.rules = localRules.concat(existing);
     return config;
@@ -498,7 +456,6 @@ function applyCordc(config) {
   config["proxy-groups"] = groups;
 
   // ---------- 3. 规则前插（去重）----------
-  // 顺序：内网直连 -> AI 域名 -> 订阅原有规则（含末尾 MATCH 兜底）
   const seen = {};
   existing.forEach(function (r) { seen[r] = true; });
   const aiAdd = AI_RULES.filter(function (r) { return !seen[r]; });
