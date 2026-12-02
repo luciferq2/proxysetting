@@ -1,10 +1,11 @@
-﻿// ============================================================
+// ============================================================
 // CordC / FlClash 覆写脚本（电脑 + 手机通用）
 //   适用：CordC（桌面 / 手机）、FlClash（桌面 / 手机），以及任何支持 JS 覆写的 mihomo 客户端
 //   不依赖任何特定组名 / 节点名，手机端组名不同也不会报 group not found
-//   1. 新增 3 个策略组：🤖 OpenAI / 🧠 Claude / ✨ Gemini
-//      —— 插在「节点选择」组后面；找不到该组则排在最前
-//   2. 组成员只使用真实节点名 + DIRECT，不引用任何策略组
+//   1. 新增 4 个策略组：💰 省钱节点 / ✨ Gemini / 🤖 OpenAI / 🧠 Claude
+//      —— 插在「节点选择」组后面（省钱节点在 Gemini 前面）；找不到该组则排在最前
+//      —— 并把「节点选择」内节点按：港(<1x) -> 台 -> 日 -> 韩 -> 新 -> 港(>=1x) -> 其余 排序（保留全部节点）
+//   2. AI 组成员只使用真实节点名 + DIRECT，不引用任何策略组
 //      —— 手机端组名与桌面不同也不会再报 proxy group not found
 //   3. 把 AI 域名规则插到规则列表最前面
 //   4. 【本地新增】内网 / 私有地址直连规则也插到最前面
@@ -126,6 +127,7 @@ function buildLocalRules() {
 }
 
 const AI_RULES = [
+  "DOMAIN-SUFFIX,googleapis.com,\u2728 Gemini",
   "DOMAIN,ab.chatgpt.com,\ud83e\udd16 OpenAI",
   "DOMAIN,api.openai.com,\ud83e\udd16 OpenAI",
   "DOMAIN,auth.openai.com,\ud83e\udd16 OpenAI",
@@ -251,9 +253,6 @@ const AI_RULES = [
   "DOMAIN-KEYWORD,generativelanguage,\u2728 Gemini",
   "DOMAIN-SUFFIX,ai.google.dev,\u2728 Gemini",
   "DOMAIN-SUFFIX,antigravity.google.com,\u2728 Gemini",
-  "PROCESS-NAME,Antigravity,\u2728 Gemini",
-  "PROCESS-NAME,Antigravity.exe,\u2728 Gemini",
-  "PROCESS-NAME,antigravity,\u2728 Gemini",
   "DOMAIN,accounts.google.com,\u2728 Gemini",
   "DOMAIN-SUFFIX,ogs.google.com,\u2728 Gemini",
   "DOMAIN,clients4.google.com,\u2728 Gemini",
@@ -261,9 +260,33 @@ const AI_RULES = [
   "DOMAIN,ssl.gstatic.com,\u2728 Gemini",
   "DOMAIN,www.gstatic.com,\u2728 Gemini",
   "DOMAIN,fonts.gstatic.com,\u2728 Gemini",
-  "DOMAIN-SUFFIX,googleapis.com,\u2728 Gemini",
   "DOMAIN-SUFFIX,googleusercontent.com,\u2728 Gemini"
 ];
+
+// 判断节点名是否包含低于 1x 的倍率标识
+// 兼容 0.5x / 0.2X / 0.8× / 0.5倍 / 0.5* / .5x / 0x / ×0.5 / 倍率0.5 / [0.5] 等写法
+function isLowMultiplier(name) {
+  const s = String(name || "");
+  const suffixMatch = s.match(/(?:^|[^0-9.])(0?\.\d+)\s*[xX\u00d7\u500d*]/);
+  if (suffixMatch) {
+    const val = parseFloat(suffixMatch[1]);
+    if (!isNaN(val) && val < 1) return true;
+  }
+  if (/(?:^|[^0-9a-zA-Z.])0\s*[xX\u00d7\u500d*](?:[^0-9a-fA-F]|$)/.test(s)) {
+    return true;
+  }
+  const prefixMatch = s.match(/(?:^|[^a-zA-Z0-9])(?:[xX\u00d7*]|\u500d\u7387[:\s]*)\s*(0?\.\d+)(?:[^0-9.]|$)/);
+  if (prefixMatch) {
+    const val = parseFloat(prefixMatch[1]);
+    if (!isNaN(val) && val < 1) return true;
+  }
+  const bareMatch = s.match(/(?:^|[\s\[\(\|_-])(0\.\d+)(?:[\s\]\)\|_-]|$)/);
+  if (bareMatch) {
+    const val = parseFloat(bareMatch[1]);
+    if (!isNaN(val) && val < 1) return true;
+  }
+  return false;
+}
 
 // 入口包一层容错：手机端内核版本可能更旧，不支持的字段会抛异常。
 // 不包这一层的话，一个字段报错会让整个脚本失效（一个组都建不出来）。
@@ -350,13 +373,18 @@ function applyCordc(config) {
     config.sniffer = sn;
   }
 
-  // ---------- 1. 收集节点名（仅排除香港/港字相关节点，保留其余全部节点；不引用外部策略组） ----------
+  // ---------- 1. 收集节点名 ----------
   const proxies = config.proxies || [];
+  const allNames = proxies
+    .map(function (p) { return p.name || ""; })
+    .filter(function (n) { return Boolean(n); });
+  const nodeNameSet = {};
+  allNames.forEach(function (n) { nodeNameSet[n] = true; });
+
+  // AI 组专用：仅排除香港/港字相关节点，保留其余全部节点；不引用外部策略组
   // 香港 = HK (2 chars), 港 = "Gang" (single char, matches Hu-Gang/Shen-Gang/Gang-BGP etc.)
   const HK_EXCLUDE = /\u9999\u6e2f|\u6e2f|HK|Hong\s*Kong|HGC|PCCW|WTT/i;
-  const names = proxies
-    .map(function (p) { return p.name || ""; })
-    .filter(function (n) { return Boolean(n) && !HK_EXCLUDE.test(n); });
+  const names = allNames.filter(function (n) { return !HK_EXCLUDE.test(n); });
 
   function pick(kw) {
     const out = [];
@@ -366,7 +394,29 @@ function applyCordc(config) {
     return out;
   }
 
-  // ---------- 2. 构造三个组：按日台新美排前，其后补全其余非港节点 ----------
+  // ---------- 1.5 地区正则 & 「💰 省钱节点」分组（港台日韩新 <1x，放在 Gemini 前面）----------
+  const RE_HK = /\u9999\u6e2f|\u6e2f|Hong\s*Kong|HGC|PCCW|WTT|\ud83c\udded\ud83c\uddf0|(?:^|[^a-zA-Z])(?:HK|HKG)(?:[^a-zA-Z]|$)/i;
+  const RE_TW = /\u53f0\u6e7e|\u53f0\u5317|\u53f0|Taiwan|Taipei|Hinet|\ud83c\uddf9\ud83c\uddfc|(?:^|[^a-zA-Z])(?:TW|TWN)(?:[^a-zA-Z]|$)/i;
+  const RE_JP = /\u65e5\u672c|\u4e1c\u4eac|\u5927\u962a|\u65e5|Japan|Tokyo|Osaka|\ud83c\uddef\ud83c\uddf5|(?:^|[^a-zA-Z])(?:JP|JPN)(?:[^a-zA-Z]|$)/i;
+  const RE_KR = /\u97e9\u56fd|\u9996\u5c14|\u97e9|Korea|Seoul|\ud83c\uddf0\ud83c\uddf7|(?:^|[^a-zA-Z])(?:KR|KOR)(?:[^a-zA-Z]|$)/i;
+  const RE_SG = /\u65b0\u52a0\u5761|\u72ee\u57ce|\u65b0|Singapore|\ud83c\uddf8\ud83c\uddec|(?:^|[^a-zA-Z])(?:SG|SGP)(?:[^a-zA-Z]|$)/i;
+
+  const SAVE_GROUP_NAME = "\ud83d\udcb0 \u7701\u94b1\u8282\u70b9";
+  const REGION_MATCHERS = [RE_HK, RE_TW, RE_JP, RE_KR, RE_SG];
+
+  function makeSaveGroup() {
+    const lowNames = allNames.filter(function (n) { return isLowMultiplier(n); });
+    const members = [];
+    REGION_MATCHERS.forEach(function (re) {
+      lowNames.forEach(function (n) {
+        if (re.test(n) && members.indexOf(n) < 0) members.push(n);
+      });
+    });
+    if (members.length === 0) return null;
+    return { name: SAVE_GROUP_NAME, type: "select", proxies: members };
+  }
+
+  // ---------- 2. 构造 AI 三个组：按日台新美排前，其后补全其余非港节点 ----------
   function makeGroup(groupName) {
     let members = [];
     ["\u65e5\u672c", "JP", "Japan",
@@ -387,13 +437,45 @@ function applyCordc(config) {
     return { name: groupName, type: "select", proxies: members };
   }
 
-  const NEW_NAMES = ["\u2728 Gemini", "\ud83e\udd16 OpenAI", "\ud83e\udde0 Claude"];
+  const AI_NAMES = ["\u2728 Gemini", "\ud83e\udd16 OpenAI", "\ud83e\udde0 Claude"];
+  const MANAGED_NAMES = [SAVE_GROUP_NAME].concat(AI_NAMES);
   // 先移除上次生成的同名组，保证每次重载成员都是最新的节点列表
   let groups = (config["proxy-groups"] || []).filter(function (g) {
-    return NEW_NAMES.indexOf(g.name) < 0;
+    return MANAGED_NAMES.indexOf(g.name) < 0;
   });
+
+  // ---------- 2.5 「节点选择」内节点重排：港(<1x) -> 台 -> 日 -> 韩 -> 新 -> 港(>=1x) -> 其余（保留全部节点） ----------
+  groups.forEach(function (g) {
+    if (String(g.name || "").indexOf("\u8282\u70b9\u9009\u62e9") >= 0 && Array.isArray(g.proxies)) {
+      const bHkLow = [], bTw = [], bJp = [], bKr = [], bSg = [], bHkHigh = [], bRest = [];
+      g.proxies.forEach(function (item) {
+        if (!nodeNameSet[item]) {
+          bRest.push(item);
+          return;
+        }
+        if (RE_HK.test(item)) {
+          if (isLowMultiplier(item)) bHkLow.push(item);
+          else bHkHigh.push(item);
+        } else if (RE_TW.test(item)) {
+          bTw.push(item);
+        } else if (RE_JP.test(item)) {
+          bJp.push(item);
+        } else if (RE_KR.test(item)) {
+          bKr.push(item);
+        } else if (RE_SG.test(item)) {
+          bSg.push(item);
+        } else {
+          bRest.push(item);
+        }
+      });
+      g.proxies = bHkLow.concat(bTw, bJp, bKr, bSg, bHkHigh, bRest);
+    }
+  });
+
   const fresh = [];
-  NEW_NAMES.forEach(function (gn) {
+  const saveGroup = makeSaveGroup();
+  if (saveGroup) fresh.push(saveGroup);
+  AI_NAMES.forEach(function (gn) {
     const g = makeGroup(gn);
     if (g) fresh.push(g);
   });
@@ -425,7 +507,8 @@ function applyCordc(config) {
 
   if (typeof console !== "undefined" && console && typeof console.log === "function") {
     console.log("[cordc-ai-groups-safe] local=" + localRules.length +
-      " ai=" + aiAdd.length + " total=" + config.rules.length);
+      " ai=" + aiAdd.length + " save=" + (saveGroup ? saveGroup.proxies.length : 0) +
+      " total=" + config.rules.length);
   }
 
   return config;
