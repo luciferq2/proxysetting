@@ -356,19 +356,31 @@ function applyCordc(config) {
     return out;
   }
 
-  // ---------- 1.5 地区正则 & 「💰 省钱节点」分组（港台日韩新 <1x，放在 Gemini 前面）----------
+  // ---------- 1.5 地区正则 & 「💰 省钱节点」分组（港出口/台日韩新 <1x，放在 Gemini 前面）----------
   const RE_HK = /\u9999\u6e2f|\u6e2f|Hong\s*Kong|HGC|PCCW|WTT|\ud83c\udded\ud83c\uddf0|(?:^|[^a-zA-Z])(?:HK|HKG)(?:[^a-zA-Z]|$)/i;
   const RE_TW = /\u53f0\u6e7e|\u53f0\u5317|\u53f0|Taiwan|Taipei|Hinet|\ud83c\uddf9\ud83c\uddfc|(?:^|[^a-zA-Z])(?:TW|TWN)(?:[^a-zA-Z]|$)/i;
   const RE_JP = /\u65e5\u672c|\u4e1c\u4eac|\u5927\u962a|\u65e5|Japan|Tokyo|Osaka|\ud83c\uddef\ud83c\uddf5|(?:^|[^a-zA-Z])(?:JP|JPN)(?:[^a-zA-Z]|$)/i;
   const RE_KR = /\u97e9\u56fd|\u9996\u5c14|\u97e9|Korea|Seoul|\ud83c\uddf0\ud83c\uddf7|(?:^|[^a-zA-Z])(?:KR|KOR)(?:[^a-zA-Z]|$)/i;
   const RE_SG = /\u65b0\u52a0\u5761|\u72ee\u57ce|\u65b0|Singapore|\ud83c\uddf8\ud83c\uddec|(?:^|[^a-zA-Z])(?:SG|SGP)(?:[^a-zA-Z]|$)/i;
 
+  // 提取节点出口段：形如 "A转B" 取最后一个 "转" 之后的部分，避免把中转香港但出口非香港的节点误判为香港出口
+  function isHkExit(name) {
+    const s = String(name || "");
+    const idx = s.lastIndexOf("\u8f6c");
+    const exitPart = idx >= 0 ? s.slice(idx + 1) : s;
+    return RE_HK.test(exitPart);
+  }
+
   const SAVE_GROUP_NAME = "\ud83d\udcb0 \u7701\u94b1\u8282\u70b9";
-  const REGION_MATCHERS = [RE_HK, RE_TW, RE_JP, RE_KR, RE_SG];
+  const REGION_MATCHERS = [RE_TW, RE_JP, RE_KR, RE_SG];
+  const hkLowNames = allNames.filter(function (n) { return isHkExit(n) && isLowMultiplier(n); });
 
   function makeSaveGroup() {
     const lowNames = allNames.filter(function (n) { return isLowMultiplier(n); });
     const members = [];
+    hkLowNames.forEach(function (n) {
+      if (members.indexOf(n) < 0) members.push(n);
+    });
     REGION_MATCHERS.forEach(function (re) {
       lowNames.forEach(function (n) {
         if (re.test(n) && members.indexOf(n) < 0) members.push(n);
@@ -378,7 +390,8 @@ function applyCordc(config) {
     return { name: SAVE_GROUP_NAME, type: "select", proxies: members };
   }
 
-  // ---------- 2. 构造 AI 三个组：按日台新美排前，其后补全其余非港节点 ----------
+  // ---------- 2. 构造 AI 三个组：按日台新美排前，Gemini 额外加入出口为香港的 <1x 节点，其后补全其余非港节点 ----------
+  const GEMINI_GROUP_NAME = "\u2728 Gemini";
   function makeGroup(groupName) {
     let members = [];
     ["\u65e5\u672c", "JP", "Japan",
@@ -389,6 +402,11 @@ function applyCordc(config) {
         if (members.indexOf(n) < 0) members.push(n);
       });
     });
+    if (groupName === GEMINI_GROUP_NAME) {
+      hkLowNames.forEach(function (n) {
+        if (members.indexOf(n) < 0) members.push(n);
+      });
+    }
     names.forEach(function (n) {
       if (members.indexOf(n) < 0) members.push(n);
     });
